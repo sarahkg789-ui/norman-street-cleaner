@@ -84,6 +84,8 @@ def extract_vpd_pair(val) -> tuple[int | None, int | None]:
     vpd2 = nums[1] if len(nums) >= 2 else None
     return vpd1, vpd2
 
+import time
+
 
 def standardize_unique_streets(
     client: genai.Client,
@@ -109,17 +111,26 @@ Raw streets:
 {json.dumps(unique_streets)}
 """
 
-    response = client.models.generate_content(
-        model=model_name,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=StreetBatchResult,
-        ),
-    )
+    max_attempts = 4
+    for attempt in range(1, max_attempts + 1):
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=StreetBatchResult,
+                ),
+            )
+            parsed = StreetBatchResult.model_validate_json(response.text)
+            return {item.raw_street: item for item in parsed.mappings}
+        except Exception as exc:
+            msg = str(exc)
+            is_transient = "503" in msg or "UNAVAILABLE" in msg or "429" in msg or "RESOURCE_EXHAUSTED" in msg
+            if not is_transient or attempt == max_attempts:
+                raise
+            time.sleep(2 * attempt)
 
-    parsed = StreetBatchResult.model_validate_json(response.text)
-    return {item.raw_street: item for item in parsed.mappings}
 
 
 def safe_sheet_name(raw_name: str, existing_names: set[str]) -> str:
