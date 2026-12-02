@@ -279,19 +279,30 @@ def main():
                     cleaned_df[f"{col}_notes"] = trimmed.map(
                         lambda x: mapping_dict[x].notes if x in mapping_dict else ""
                     )
-
-            # Always split the selected volume column into pure numeric vpd1 & vpd2 (vpd2 = NaN when only 1 number)
+# Always split the selected volume column into pure numeric vpd1 & vpd2 (vpd2 = NaN when only 1 number)
             if vpd_col != "(None - skip volume split)" and vpd_col in cleaned_df.columns:
-                vpd_pairs = cleaned_df[vpd_col].apply(extract_vpd_pair)
-                cleaned_df["vpd1"] = pd.to_numeric([p[0] for p in vpd_pairs], errors="coerce").astype("Int64")
-                cleaned_df["vpd2"] = pd.to_numeric([p[1] for p in vpd_pairs], errors="coerce").astype("Int64")
+                raw_vpd_series = cleaned_df[vpd_col]
+                if isinstance(raw_vpd_series, pd.DataFrame):
+                    raw_vpd_series = raw_vpd_series.iloc[:, 0]
+
+                vpd_pairs = raw_vpd_series.apply(
+                    lambda v: extract_vpd_pair(v) if not isinstance(v, (list, tuple, dict)) else (None, None)
+                )
+                vpd1_vals = [pair[0] if isinstance(pair, (tuple, list)) and len(pair) >= 1 else None for pair in vpd_pairs]
+                vpd2_vals = [pair[1] if isinstance(pair, (tuple, list)) and len(pair) >= 2 else None for pair in vpd_pairs]
+
+                cleaned_df["vpd1"] = pd.to_numeric(vpd1_vals, errors="coerce").astype("Int64")
+                cleaned_df["vpd2"] = pd.to_numeric(vpd2_vals, errors="coerce").astype("Int64")
 
                 # Compute max_vpd across vpd1, vpd2, and any existing 'latest' column
                 volume_check_cols = ["vpd1", "vpd2"]
                 for col in cleaned_df.columns:
                     if str(col).strip().lower() == "latest":
+                        latest_series = cleaned_df[col]
+                        if isinstance(latest_series, pd.DataFrame):
+                            latest_series = latest_series.iloc[:, 0]
                         cleaned_df["_latest_num"] = pd.to_numeric(
-                            cleaned_df[col].astype(str).str.replace(",", "", regex=False).str.extract(r"(\d+)")[0],
+                            latest_series.astype(str).str.replace(",", "", regex=False).str.extract(r"(\d+)")[0],
                             errors="coerce",
                         )
                         volume_check_cols.append("_latest_num")
@@ -299,13 +310,6 @@ def main():
                 cleaned_df["max_vpd"] = cleaned_df[volume_check_cols].max(axis=1).astype("Int64")
                 if "_latest_num" in cleaned_df.columns:
                     cleaned_df.drop(columns=["_latest_num"], inplace=True)
-
-            cleaned_dfs[fname] = cleaned_df
-
-        st.session_state["cleaned_dfs"] = cleaned_dfs
-
-    if "cleaned_dfs" in st.session_state:
-        cleaned_dfs = st.session_state["cleaned_dfs"]
 
         st.subheader("4. Review Cleaned Data")
         preview_file = st.selectbox(
