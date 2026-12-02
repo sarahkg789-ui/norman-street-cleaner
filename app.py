@@ -50,10 +50,8 @@ def standardize_unique_streets(
     client: genai.Client,
     unique_streets: list[str],
     standard_format: str,
-    model_name: str = "gemini-2.5-flash",
+    model_name: str = "gemini-3.5-flash-lite",
 ) -> dict[str, StreetMapping]:
-    if not unique_streets:
-        return {}
 
     prompt = f"""
 You are a municipal data-cleaning assistant for the City of Norman, Oklahoma.
@@ -76,7 +74,6 @@ Raw streets:
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
             response_schema=StreetBatchResult,
-            temperature=0.1,
         ),
     )
 
@@ -103,7 +100,7 @@ def main():
     )
     model_name = st.sidebar.selectbox(
         "Gemini Model",
-        options=["gemini-2.5-flash", "gemini-2.5-pro"],
+        options=["gemini-3.5-flash-lite", "gemini-3.8-flash"],
         index=0,
     )
 
