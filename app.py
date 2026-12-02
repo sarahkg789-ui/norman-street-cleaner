@@ -288,11 +288,26 @@ def main():
                 vpd_pairs = raw_vpd_series.apply(
                     lambda v: extract_vpd_pair(v) if not isinstance(v, (list, tuple, dict)) else (None, None)
                 )
-                vpd1_vals = [pair[0] if isinstance(pair, (tuple, list)) and len(pair) >= 1 else None for pair in vpd_pairs]
-                vpd2_vals = [pair[1] if isinstance(pair, (tuple, list)) and len(pair) >= 2 else None for pair in vpd_pairs]
 
-                cleaned_df["vpd1"] = pd.to_numeric(vpd1_vals, errors="coerce").astype("Int64")
-                cleaned_df["vpd2"] = pd.to_numeric(vpd2_vals, errors="coerce").astype("Int64")
+                def to_nullable_int(val):
+                    if val is None or (isinstance(val, float) and pd.isna(val)) or val is pd.NA:
+                        return pd.NA
+                    try:
+                        return int(float(str(val).replace(",", "").strip()))
+                    except (ValueError, TypeError):
+                        return pd.NA
+
+                vpd1_clean = [
+                    to_nullable_int(pair[0] if isinstance(pair, (tuple, list)) and len(pair) >= 1 else None)
+                    for pair in vpd_pairs
+                ]
+                vpd2_clean = [
+                    to_nullable_int(pair[1] if isinstance(pair, (tuple, list)) and len(pair) >= 2 else None)
+                    for pair in vpd_pairs
+                ]
+
+                cleaned_df["vpd1"] = pd.Series(vpd1_clean, index=cleaned_df.index, dtype="Int64")
+                cleaned_df["vpd2"] = pd.Series(vpd2_clean, index=cleaned_df.index, dtype="Int64")
 
                 # Compute max_vpd across vpd1, vpd2, and any existing 'latest' column
                 volume_check_cols = ["vpd1", "vpd2"]
@@ -301,9 +316,11 @@ def main():
                         latest_series = cleaned_df[col]
                         if isinstance(latest_series, pd.DataFrame):
                             latest_series = latest_series.iloc[:, 0]
-                        cleaned_df["_latest_num"] = pd.to_numeric(
-                            latest_series.astype(str).str.replace(",", "", regex=False).str.extract(r"(\d+)")[0],
-                            errors="coerce",
+                        extracted_latest = latest_series.astype(str).str.replace(",", "", regex=False).str.extract(r"(\d+)")[0]
+                        cleaned_df["_latest_num"] = pd.Series(
+                            [to_nullable_int(x) for x in extracted_latest],
+                            index=cleaned_df.index,
+                            dtype="Int64",
                         )
                         volume_check_cols.append("_latest_num")
 
