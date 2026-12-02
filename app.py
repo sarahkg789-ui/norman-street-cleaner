@@ -329,13 +329,21 @@ def main():
                     cleaned_df.drop(columns=["_latest_num"], inplace=True)
 
         st.subheader("4. Review Cleaned Data")
+        file_keys = list(cleaned_dfs.keys())
+        if not file_keys:
+            st.info("No cleaned data available to preview.")
+            return
+
+        current_selection = st.session_state.get("preview_file_select")
+        default_idx = file_keys.index(current_selection) if current_selection in file_keys else 0
+
         preview_file = st.selectbox(
             "Preview cleaned file",
-            options=list(cleaned_dfs.keys()),
+            options=file_keys,
+            index=default_idx,
             key="preview_file_select",
         )
-        preview_df = cleaned_dfs[preview_file]
-
+        preview_df = cleaned_dfs.get(preview_file, cleaned_dfs[file_keys[0]])
         conf_cols = [c for c in preview_df.columns if c.endswith("_confidence")]
         if conf_cols:
             needs_review = preview_df[conf_cols].ne("high").any(axis=1).sum()
