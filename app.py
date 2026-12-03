@@ -2,6 +2,7 @@ import io
 import os
 import re
 import json
+import time
 import pandas as pd
 from pydantic import BaseModel
 import streamlit as st
@@ -84,18 +85,13 @@ def extract_vpd_pair(val) -> tuple[int | None, int | None]:
     vpd2 = nums[1] if len(nums) >= 2 else None
     return vpd1, vpd2
 
-import time
 
-
-def standardize_unique_streets(
+def _call_gemini_street_batch(
     client: genai.Client,
-    unique_streets: list[str],
+    batch: list[str],
     standard_format: str,
-    model_name: str = "gemini-3.5-flash-lite",
+    model_name: str,
 ) -> dict[str, StreetMapping]:
-    if not unique_streets:
-        return {}
-
     prompt = f"""
 You are a municipal data-cleaning assistant for the City of Norman, Oklahoma.
 Standardize each raw street name below to follow this target format:
@@ -108,29 +104,61 @@ Rules:
 - Return one StreetMapping item for every input string in the list.
 
 Raw streets:
-{json.dumps(unique_streets)}
+{json.dumps(batch)}
 """
 
-    max_attempts = 4
-    for attempt in range(1, max_attempts + 1):
-        try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=StreetBatchResult,
-                ),
-            )
-            parsed = StreetBatchResult.model_validate_json(response.text)
-            return {item.raw_street: item for item in parsed.mappings}
-        except Exception as exc:
-            msg = str(exc)
-            is_transient = "503" in msg or "UNAVAILABLE" in msg or "429" in msg or "RESOURCE_EXHAUSTED" in msg
-            if not is_transient or attempt == max_attempts:
-                raise
-            time.sleep(2 * attempt)
+    fallback_model = "gemini-3.8-flash" if model_name != "gemini-3.8-flash" else "gemini-3.5-flash-lite"
+    models_to_try = [model_name, fallback_model]
 
+    for active_model in models_to_try:
+        max_attempts = 3
+        for attempt in range(1, max_attempts + 1):
+            try:
+                response = client.models.generate_content(
+                    model=active_model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=StreetBatchResult,
+                    ),
+                )
+                parsed = StreetBatchResult.model_validate_json(response.text)
+                return {item.raw_street: item for item in parsed.mappings}
+            except Exception as exc:
+                msg = str(exc)
+                is_transient = "503" in msg or "UNAVAILABLE" in msg or "429" in msg or "RESOURCE_EXHAUSTED" in msg
+                if not is_transient:
+                    raise
+                if attempt < max_attempts:
+                    time.sleep(2 * attempt)
+
+    raise RuntimeError(
+        f"Gemini returned 503 UNAVAILABLE across both {model_name} and {fallback_model}. Please try again in a minute."
+    )
+
+
+def standardize_unique_streets(
+    client: genai.Client,
+    unique_streets: list[str],
+    standard_format: str,
+    model_name: str = "gemini-3.5-flash-lite",
+    batch_size: int = 60,
+) -> dict[str, StreetMapping]:
+    if not unique_streets:
+        return {}
+
+    combined_mappings: dict[str, StreetMapping] = {}
+    for start in range(0, len(unique_streets), batch_size):
+        chunk = unique_streets[start : start + batch_size]
+        chunk_result = _call_gemini_street_batch(
+            client=client,
+            batch=chunk,
+            standard_format=standard_format,
+            model_name=model_name,
+        )
+        combined_mappings.update(chunk_result)
+
+    return combined_mappings
 
 
 def safe_sheet_name(raw_name: str, existing_names: set[str]) -> str:
@@ -246,7 +274,6 @@ def main():
             st.warning("Select at least one street column or a volume column first.")
             return
 
-        # Gather all unique street strings across all uploaded files and selected street columns
         mapping_dict: dict[str, StreetMapping] = {}
         trimmed_lookup: dict[tuple[str, str], pd.Series] = {}
 
@@ -290,7 +317,8 @@ def main():
                     cleaned_df[f"{col}_notes"] = trimmed.map(
                         lambda x: mapping_dict[x].notes if x in mapping_dict else ""
                     )
-# Always split the selected volume column into pure numeric vpd1 & vpd2 (vpd2 = NaN when only 1 number)
+
+            # Always split the selected volume column into pure numeric vpd1 & vpd2 (vpd2 = NaN when only 1 number)
             if vpd_col != "(None - skip volume split)" and vpd_col in cleaned_df.columns:
                 raw_vpd_series = cleaned_df[vpd_col]
                 if isinstance(raw_vpd_series, pd.DataFrame):
@@ -339,6 +367,13 @@ def main():
                 if "_latest_num" in cleaned_df.columns:
                     cleaned_df.drop(columns=["_latest_num"], inplace=True)
 
+            cleaned_dfs[fname] = cleaned_df
+
+        st.session_state["cleaned_dfs"] = cleaned_dfs
+
+    if "cleaned_dfs" in st.session_state:
+        cleaned_dfs = st.session_state["cleaned_dfs"]
+
         st.subheader("4. Review Cleaned Data")
         file_keys = list(cleaned_dfs.keys())
         if not file_keys:
@@ -355,6 +390,7 @@ def main():
             key="preview_file_select",
         )
         preview_df = cleaned_dfs.get(preview_file, cleaned_dfs[file_keys[0]])
+
         conf_cols = [c for c in preview_df.columns if c.endswith("_confidence")]
         if conf_cols:
             needs_review = preview_df[conf_cols].ne("high").any(axis=1).sum()
